@@ -1,0 +1,19 @@
+# Segredos e configurações locais: nunca publicar
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+supabase/.temp/
+# Backups e exportações com dados de igrejas
+backup*/
+*.sql
+*.dump
+*.csv
+*.xlsx
+# Sistema e editores
+.DS_Store
+Thumbs.db
+node_modules/
+*.log

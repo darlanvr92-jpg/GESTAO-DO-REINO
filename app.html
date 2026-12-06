@@ -2,6 +2,7 @@
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://challenges.cloudflare.com 'sha256-xkBC4X02ABlISkIzEzi9S5xnUjJ6+n7q31fkTduE+1w='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://ifttmkpmwcjsyoxofmry.supabase.co https://*.tile.openstreetmap.org; connect-src 'self' https://ifttmkpmwcjsyoxofmry.supabase.co wss://ifttmkpmwcjsyoxofmry.supabase.co https://nominatim.openstreetmap.org https://cdn.jsdelivr.net https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; worker-src 'self' blob:; manifest-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Painel — Gestão do Reino</title>
 <meta name="theme-color" content="#0B1533">
@@ -301,12 +302,12 @@ td.act{white-space:nowrap;text-align:right}td.act .btn+.btn{margin-left:6px}
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
 <script type="module">
-import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0/+esm';
 
 /* ===== Conexão com o banco (chave pública; a segurança fica nas políticas RLS) ===== */
 const SUPABASE_URL = 'https://ifttmkpmwcjsyoxofmry.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_MIfamF2fKJOf_1WcoFPYOA_47DozgNd';
-const APP_VERSION = '0.7.1';
+const APP_VERSION = '0.8.0';
 const WHATSAPP_SUPORTE = '5533997305310'; // WhatsApp de vendas e suporte (DDI + DDD + número)
 const waSuporte = msg => `https://wa.me/${WHATSAPP_SUPORTE}?text=${encodeURIComponent(msg)}`;
 // Tenta de novo quando o servidor oscila (internet fraca, pico de acesso). Só repete o que é seguro repetir.
@@ -328,10 +329,55 @@ async function resilientFetch(input, init = {}) {
   }
 }
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }, global: { fetch: resilientFetch } });
+// ===== Segurança =====
+const IDLE_LIMIT_MS = 8 * 60 * 60 * 1000; // sai sozinho depois de 8 horas sem uso
+const TURNSTILE_SITE_KEY = ''; // opcional: chave do Cloudflare Turnstile para pedir "não sou robô" no login (ver relatório de segurança)
+const secLog = (event, email = null, details = null) => sb.rpc('security_log', { p_event: event, p_email: email, p_details: details }).then(() => {}, () => {});
+async function loginWait(email) { try { const { data } = await sb.rpc('login_guard', { p_email: email }); return Number(data) || 0; } catch { return 0; } }
+let captchaToken = null;
+function captchaOpt() { return TURNSTILE_SITE_KEY && captchaToken ? { captchaToken } : {}; }
+function mountCaptcha() {
+  if (!TURNSTILE_SITE_KEY) return; captchaToken = null;
+  const f = $('form', root); if (!f || f.querySelector('.cf-turnstile')) return;
+  const box = document.createElement('div'); box.className = 'cf-turnstile'; f.querySelector('[type=submit]').before(box);
+  const draw = () => window.turnstile.render(box, { sitekey: TURNSTILE_SITE_KEY, language: 'pt-BR', callback: t => { captchaToken = t; } });
+  if (window.turnstile) return draw();
+  const sc = document.createElement('script'); sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'; sc.async = true; sc.onload = draw; document.head.appendChild(sc);
+}
+const touchActivity = () => { try { localStorage.setItem('gr-last', String(Date.now())); } catch {} };
+const idleExpired = () => { try { const t = Number(localStorage.getItem('gr-last')); return t > 0 && Date.now() - t > IDLE_LIMIT_MS; } catch { return false; } };
+let _lastTouch = 0;
+['click', 'keydown', 'touchstart'].forEach(ev => addEventListener(ev, () => { if (Date.now() - _lastTouch > 60000) { _lastTouch = Date.now(); touchActivity(); } }, { passive: true }));
+setInterval(async () => { if (S.session && idleExpired()) { await secLog('sessao_expirada'); await sb.auth.signOut(); toast('Por segurança, sua sessão foi encerrada depois de um longo tempo sem uso. Entre novamente.', 'info'); } }, 60000);
+// Arquivos: confere o conteúdo real (assinatura do arquivo), não só a extensão
+const str = (b, a, z) => String.fromCharCode(...b.slice(a, z));
+const FILE_SIGS = [
+  { t: 'image/jpeg', e: 'jpg', ok: b => b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF },
+  { t: 'image/png', e: 'png', ok: b => b[0] === 0x89 && str(b, 1, 4) === 'PNG' && b[4] === 0x0D && b[5] === 0x0A && b[6] === 0x1A && b[7] === 0x0A },
+  { t: 'image/webp', e: 'webp', ok: b => str(b, 0, 4) === 'RIFF' && str(b, 8, 12) === 'WEBP' },
+  { t: 'image/heic', e: 'heic', ok: b => str(b, 4, 8) === 'ftyp' && /^(heic|heix|hevc|heim|heis|mif1|msf1)$/.test(str(b, 8, 12)) },
+  { t: 'application/pdf', e: 'pdf', ok: b => str(b, 0, 5) === '%PDF-' },
+];
+const DANGER_EXT = /\.(exe|bat|cmd|com|scr|pif|js|mjs|cjs|vbs|vbe|wsf|ps1|psm1|sh|bash|php\d?|phtml|phar|jsp|asp|aspx|cgi|pl|py|rb|html?|xhtml|svg|hta|jar|msi|msp|dll|apk|app|dmg|iso|lnk|reg|so|bin|elf)(\.|$)/i;
+async function checkUpload(file) {
+  if (!file || !file.size) throw new Error('Arquivo vazio.');
+  if (file.size > 10 * 1024 * 1024) throw new Error('Arquivo maior que 10 MB.');
+  if (DANGER_EXT.test(file.name || '')) throw new Error('Este tipo de arquivo não é aceito. Envie uma foto (JPG, PNG, WEBP, HEIC) ou um PDF.');
+  const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  const sig = FILE_SIGS.find(x => x.ok(head));
+  if (!sig) throw new Error('O conteúdo do arquivo não é uma foto nem um PDF válido. Envie JPG, PNG, WEBP, HEIC ou PDF.');
+  if (sig.e === 'pdf') {
+    const txt = new TextDecoder('latin1').decode(new Uint8Array(await file.arrayBuffer()));
+    if (/\/(JavaScript|JS|Launch|EmbeddedFile|OpenAction|AA|RichMedia|XFA)\b/.test(txt)) throw new Error('Este PDF tem conteúdo ativo (scripts ou arquivos embutidos) e não é aceito por segurança. Gere o PDF de novo ou envie uma foto.');
+  }
+  return sig;
+}
 
 /* ===== Utilidades ===== */
 const $ = (s, el = document) => el.querySelector(s);
 const root = $('#root');
+document.addEventListener('focusin', e => { if (e.target.matches?.('[data-selectall]')) e.target.select(); });
+document.addEventListener('click', e => { if (e.target.matches?.('[data-selectall]')) e.target.select(); });
 const labelTables = () => root.querySelectorAll('.table-wrap table').forEach(t => {
   const hs = [...t.querySelectorAll('thead th')].map(h => h.textContent.trim());
   t.querySelectorAll('tbody tr').forEach(r => [...r.children].forEach((td, i) => { if (hs[i] && !td.dataset.l) td.dataset.l = hs[i]; }));
@@ -351,9 +397,14 @@ const errMsg = e => {
     'Failed to fetch': 'Sem conexão com o servidor. Verifique a internet e tente de novo.',
     'NetworkError': 'Sem conexão com o servidor. Verifique a internet e tente de novo.',
     'Load failed': 'Sem conexão com o servidor. Verifique a internet e tente de novo.',
-    'rate limit': 'Muitas tentativas em pouco tempo. Aguarde alguns minutos e tente de novo.',
     'Too Many Requests': 'Muitos acessos ao mesmo tempo. Aguarde alguns segundos e tente de novo.',
     'statement timeout': 'O servidor demorou para responder. Tente de novo em instantes.',
+    'violates foreign key': 'Um dos itens escolhidos não existe ou pertence a outra igreja.',
+    'violates check constraint': 'Algum dado está fora do formato permitido. Revise os campos.',
+    'violates not-null': 'Preencha os campos obrigatórios.',
+    'invalid input syntax': 'Algum dado está em formato inválido. Revise os campos.',
+    'JWT expired': 'Sua sessão expirou. Entre novamente.',
+    'captcha': 'Confirme que você não é um robô e tente de novo.',
   };
   for (const k in map) if (m.includes(k)) return map[k];
   if (/duplicate key|23505/i.test(m)) return 'Já existe um registro com esse nome.';
@@ -396,6 +447,7 @@ function modal(title, bodyHtml, { submitLabel = 'Salvar', busyLabel = 'Salvando�
 }
 const icon = p => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
 const I = {
+  lock: icon('<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),
   home: icon('<path d="M3 11l9-8 9 8M5 10v10h14V10"/>'),
   users: icon('<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 3.5a4 4 0 0 1 0 9M22 21a7 7 0 0 0-4-6.3"/>'),
   church: icon('<path d="M3 21h18M5 21V10l7-6 7 6v11M10 21v-6h4v6"/>'),
@@ -464,9 +516,14 @@ function viewLogin() {
       <button class="btn block" type="submit">Entrar</button>
     </form>
     <div class="auth-links"><a href="#recuperar">Esqueci minha senha</a><a href="#cadastro">Criar conta com teste grátis</a></div>`);
+  mountCaptcha();
   bindAuthForm(async fd => {
-    const { error } = await sb.auth.signInWithPassword({ email: fd.get('email').trim(), password: fd.get('password') });
-    if (error) throw error;
+    const email = fd.get('email').trim().toLowerCase();
+    const wait = await loginWait(email);
+    if (wait > 0) { secLog('bloqueio_login', email); throw new Error(`Muitas tentativas sem sucesso para este e-mail. Por segurança, aguarde ${Math.max(1, Math.ceil(wait / 60))} minuto(s) e tente de novo, ou use "Esqueci minha senha".`); }
+    const { error } = await sb.auth.signInWithPassword({ email, password: fd.get('password'), options: captchaOpt() });
+    if (error) { secLog('login_falha', email, { motivo: /confirm/i.test(error.message) ? 'email_nao_confirmado' : 'credenciais' }); if (window.turnstile) try { window.turnstile.reset(); } catch {} throw error; }
+    touchActivity(); secLog('login_ok');
   });
 }
 async function viewSignup(params) {
@@ -488,6 +545,7 @@ async function viewSignup(params) {
       <button class="btn block gold" type="submit">Criar conta e começar o teste</button>
     </form>
     <div class="auth-links"><span class="muted">Já tem conta?</span><a href="#entrar">Entrar</a></div>`);
+  mountCaptcha();
   bindAuthForm(async fd => {
     const name = fd.get('name').trim(), church = fd.get('church').trim(), email = fd.get('email').trim(), pw = fd.get('password');
     if (name.length < 3) throw new Error('Informe seu nome.');
@@ -497,11 +555,11 @@ async function viewSignup(params) {
     if (!fd.get('ok')) throw new Error('Aceite os termos para continuar.');
     const { data, error } = await sb.auth.signUp({ email, password: pw, options: {
       data: { full_name: name, church_name: church, plan: fd.get('plan') },
-      emailRedirectTo: location.origin + location.pathname } });
+      emailRedirectTo: location.origin + location.pathname, ...captchaOpt() } });
     if (error) throw error;
-    if (data.user && data.user.identities && data.user.identities.length === 0) throw new Error('Já existe uma conta com este e-mail. Use "Entrar".');
+    secLog('cadastro', email);
     if (!data.session) {
-      authLayout(`<h2>Confirme seu e-mail</h2><p class="muted" style="margin:10px 0 20px">Enviamos um link de confirmação para <b>${esc(email)}</b>. Abra o e-mail e clique no link para ativar a conta. Depois, entre com seu e-mail e senha: a igreja será criada automaticamente.</p>
+      authLayout(`<h2>Confirme seu e-mail</h2><p class="muted" style="margin:10px 0 20px">Se este e-mail ainda não tiver conta, enviamos um link de confirmação para <b>${esc(email)}</b>. Se você já tem conta, use "Entrar" ou "Esqueci minha senha". Abra o e-mail e clique no link para ativar a conta. Depois, entre com seu e-mail e senha: a igreja será criada automaticamente.</p>
         <p class="muted" style="font-size:.88rem">Não chegou? Verifique a caixa de spam.</p><a class="btn ghost block" href="#entrar" style="margin-top:20px">Ir para o login</a>`);
     }
   });
@@ -529,15 +587,16 @@ async function viewInvite(params) {
       <button class="btn block" type="submit">Criar acesso e entrar</button>
     </form>
     <div class="auth-links"><span class="muted">Já tem conta com esse e-mail?</span><a href="#entrar">Entrar</a></div>`);
+  mountCaptcha();
   bindAuthForm(async fd => {
     const name = fd.get('name').trim(), email = fd.get('email').trim(), pw = fd.get('password');
     if (name.length < 3) throw new Error('Informe seu nome.');
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('Informe um e-mail válido.');
     if (pw.length < 8) throw new Error('A senha precisa ter pelo menos 8 caracteres.');
     if (!fd.get('ok')) throw new Error('Aceite os termos para continuar.');
-    const { data, error } = await sb.auth.signUp({ email, password: pw, options: { data: { full_name: name, invite: tok }, emailRedirectTo: location.origin + location.pathname } });
+    const { data, error } = await sb.auth.signUp({ email, password: pw, options: { data: { full_name: name, invite: tok }, emailRedirectTo: location.origin + location.pathname, ...captchaOpt() } });
     if (error) throw error;
-    if (data.user && data.user.identities && data.user.identities.length === 0) throw new Error('Já existe uma conta com este e-mail. Use "Entrar".');
+    secLog('cadastro', email);
     if (!data.session) authLayout(`<h2>Confirme seu e-mail</h2><p class="muted" style="margin:10px 0 20px">Enviamos um link de confirmação para <b>${esc(email)}</b>. Depois de confirmar, entre com seu e-mail e senha: você já cai direto na igreja.</p><a class="btn ghost block" href="#entrar">Ir para o login</a>`);
   });
 }
@@ -546,9 +605,12 @@ function viewRecover() {
     <form class="stack" novalidate><div class="field"><label for="e">E-mail</label><input id="e" name="email" type="email" required></div>
     <div class="form-err" data-err></div><button class="btn block" type="submit">Enviar link</button></form>
     <div class="auth-links"><a href="#entrar">Voltar ao login</a></div>`);
+  mountCaptcha();
   bindAuthForm(async fd => {
-    const { error } = await sb.auth.resetPasswordForEmail(fd.get('email').trim(), { redirectTo: location.origin + location.pathname });
-    if (error) throw error;
+    const email = fd.get('email').trim().toLowerCase();
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname, ...captchaOpt() });
+    secLog('senha_recuperar', email);
+    if (error && !/rate limit/i.test(error.message)) throw error;
     toast('Se o e-mail estiver cadastrado, você receberá o link em instantes.', 'info');
   });
 }
@@ -560,7 +622,7 @@ function viewNewPassword() {
   bindAuthForm(async fd => {
     if (fd.get('password').length < 8) throw new Error('A senha precisa ter pelo menos 8 caracteres.');
     if (fd.get('password') !== fd.get('password2')) throw new Error('As senhas não conferem.');
-    const { error } = await sb.auth.updateUser({ password: fd.get('password') }); if (error) throw error;
+    const { error } = await sb.auth.updateUser({ password: fd.get('password') }); if (error) throw error; secLog('senha_trocada');
     S.recovering = false; toast('Senha alterada com sucesso.'); await loadContext(); go('painel');
   });
 }
@@ -600,10 +662,11 @@ const orgOperational = () => S.org && ['trial', 'active'].includes(S.org.status)
 const roleName = r => ({ admin: 'Administrador', pastor: 'Pastor', tesoureiro: 'Tesoureiro', secretario: 'Secretário', lider: 'Líder de departamento', visualizador: 'Visualizador' }[r] || r);
 
 /* ===== Layout interno ===== */
-const TITLES = { painel: 'Painel', membros: 'Membros', igreja: 'Minha igreja', versoes: 'Versões e atualizações', admin: 'Visão geral da plataforma', 'admin-igrejas': 'Igrejas clientes', 'admin-planos': 'Planos e preços', 'admin-financeiro': 'Financeiro da plataforma', 'criar-igreja': 'Cadastrar igreja', caixa: 'Financeiro — Caixa', contas: 'Financeiro — Contas a pagar e a receber', 'fin-config': 'Financeiro — Caixas e categorias', familias: 'Famílias', grupos: 'Grupos e células', ministerios: 'Ministérios', escalas: 'Escalas', eventos: 'Eventos', ensino: 'Ensino — Escola bíblica', estudos: 'Ensino — Estudos e materiais', discipulado: 'Ensino — Discipulado', patrimonio: 'Patrimônio', relatorios: 'Relatórios', historico: 'Histórico de alterações', site: 'Site da igreja', visitantes: 'Visitantes', visitas: 'Visitas pastorais', mapa: 'Mapa de membros', certificados: 'Certificados', campanhas: 'Financeiro — Campanhas' };
+const TITLES = { 'admin-seguranca': 'Central de Segurança', painel: 'Painel', membros: 'Membros', igreja: 'Minha igreja', versoes: 'Versões e atualizações', admin: 'Visão geral da plataforma', 'admin-igrejas': 'Igrejas clientes', 'admin-planos': 'Planos e preços', 'admin-financeiro': 'Financeiro da plataforma', 'criar-igreja': 'Cadastrar igreja', caixa: 'Financeiro — Caixa', contas: 'Financeiro — Contas a pagar e a receber', 'fin-config': 'Financeiro — Caixas e categorias', familias: 'Famílias', grupos: 'Grupos e células', ministerios: 'Ministérios', escalas: 'Escalas', eventos: 'Eventos', ensino: 'Ensino — Escola bíblica', estudos: 'Ensino — Estudos e materiais', discipulado: 'Ensino — Discipulado', patrimonio: 'Patrimônio', relatorios: 'Relatórios', historico: 'Histórico de alterações', site: 'Site da igreja', visitantes: 'Visitantes', visitas: 'Visitas pastorais', mapa: 'Mapa de membros', certificados: 'Certificados', campanhas: 'Financeiro — Campanhas' };
 function shell(route, inner) {
   const nav = (r, ic, label) => `<a class="nav ${route === r ? 'on' : ''}" href="#${r}">${ic}<span>${label}</span></a>`;
   const name = S.profile?.full_name || S.user.email;
+  const sideTop = $('#side')?.scrollTop || 0; // mantém a posição da barra lateral ao trocar de página
   root.innerHTML = `<div class="shell">
     <aside class="side" id="side">
       <a class="brand" href="#painel"><span class="mark">${markSvg}</span>Gestão do Reino</a>
@@ -614,7 +677,7 @@ function shell(route, inner) {
         ${canSeeFin() ? `<div class="sec">Financeiro</div>${nav('caixa', I.cash, 'Caixa')}${nav('contas', I.bill, 'Contas a pagar e receber')}` : ''}
         <div class="sec">Administração</div>${nav('patrimonio', I.box, 'Patrimônio')}${nav('relatorios', I.report, 'Relatórios')}${nav('site', I.globe, 'Site da igreja')}${canAudit() ? nav('historico', I.hist, 'Histórico de alterações') : ''}${nav('igreja', I.church, 'Minha igreja')}`
         : (!S.isAdmin ? nav('criar-igreja', I.church, 'Cadastrar igreja') : '')}
-      ${S.isAdmin ? `<div class="sec">Proprietário</div>${nav('admin', I.chart, 'Visão geral')}${nav('admin-financeiro', I.money, 'Financeiro')}${nav('admin-igrejas', I.church, 'Igrejas clientes')}${nav('admin-planos', I.tag, 'Planos e preços')}` : ''}
+      ${S.isAdmin ? `<div class="sec">Proprietário</div>${nav('admin', I.chart, 'Visão geral')}${nav('admin-financeiro', I.money, 'Financeiro')}${nav('admin-igrejas', I.church, 'Igrejas clientes')}${nav('admin-planos', I.tag, 'Planos e preços')}${nav('admin-seguranca', I.lock, 'Central de Segurança')}` : ''}
       ${S.isAdmin ? `<div class="sec">Sistema</div>${nav('versoes', I.ver, 'Versões e atualizações')}` : ''}
       <div class="grow"></div>${isStandalone() ? '' : `<a class="nav" href="#" data-install-nav>${I.phone}<span>Instalar o app</span></a>`}<div class="ver">Versão ${APP_VERSION}</div>
     </aside>
@@ -629,11 +692,15 @@ function shell(route, inner) {
               <button data-a="senha">Alterar senha</button>
               ${isStandalone() ? '' : '<button data-a="instalar">Instalar o app no celular</button>'}
               <button data-a="excluir">Excluir conta ou dados</button>
+              <button data-a="todos">Sair de todos os aparelhos</button>
               <button data-a="sair">Sair</button></div></div>
         </div>
       </div>
       <main class="content" id="main">${inner}</main>
     </div></div>`;
+  const side = $('#side'); side.scrollTop = sideTop;
+  const on = side.querySelector('a.nav.on'); // se o item aberto ficou fora da área visível, rola só o necessário
+  if (on) { const a = on.offsetTop, z = a + on.offsetHeight; if (a < side.scrollTop || z > side.scrollTop + side.clientHeight) on.scrollIntoView({ block: 'nearest' }); }
   $('#mt').onclick = () => $('#side').classList.toggle('open');
   $('[data-install-nav]')?.addEventListener('click', e => { e.preventDefault(); installApp(); });
   $('#side').addEventListener('click', e => { if (e.target.closest('a.nav')) $('#side').classList.remove('open'); });
@@ -643,7 +710,9 @@ function shell(route, inner) {
   $('#um').addEventListener('click', e => { const a = e.target.dataset.a; if (a) userAction(a); });
 }
 function userAction(a) {
-  if (a === 'sair') return sb.auth.signOut();
+  if (a === 'sair') return secLog('logout').then(() => sb.auth.signOut());
+  if (a === 'todos') return confirmBox('Sair de todos os aparelhos', 'Encerra o acesso desta conta em todos os computadores e celulares, inclusive neste. Use se perdeu um aparelho ou desconfia que alguém entrou na sua conta. Depois, troque a senha.', 'Sair de todos', true)
+    .then(ok => ok && secLog('logout_todos').then(() => sb.auth.signOut({ scope: 'global' })));
   if (a === 'instalar') return installApp();
   if (a === 'excluir') return window.open('exclusao-de-dados.html', '_blank');
   if (a === 'perfil') return modal('Meu perfil', `<div class="stack">
@@ -659,7 +728,7 @@ function userAction(a) {
     { onSubmit: async fd => {
       if (fd.get('p').length < 8) throw new Error('A senha precisa ter pelo menos 8 caracteres.');
       if (fd.get('p') !== fd.get('p2')) throw new Error('As senhas não conferem.');
-      const { error } = await sb.auth.updateUser({ password: fd.get('p') }); if (error) throw error; toast('Senha alterada.'); } });
+      const { error } = await sb.auth.updateUser({ password: fd.get('p') }); if (error) throw error; secLog('senha_trocada'); toast('Senha alterada.'); } });
 }
 
 /* ===== Páginas da igreja ===== */
@@ -863,7 +932,7 @@ function inviteLink(token, email) {
   const url = `${location.origin}${location.pathname}#convite?t=${token}`;
   const msg = `Olá! Você foi convidado(a) para usar o sistema da ${S.org.name} no Gestão do Reino. Crie sua senha pelo link (use o e-mail ${email}): ${url}`;
   const o = modal('Convite pronto', `<p class="muted">Envie este link para <b>${esc(email)}</b>. Ele funciona uma vez e só para esse e-mail.</p>
-    <div class="field" style="margin-top:12px"><input readonly value="${esc(url)}" id="ilnk" onclick="this.select()"></div>`,
+    <div class="field" style="margin-top:12px"><input readonly value="${esc(url)}" id="ilnk" data-selectall></div>`,
     { submitLabel: 'Enviar pelo WhatsApp', onSubmit: async () => { window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank'); } });
   const c = document.createElement('button'); c.type = 'button'; c.className = 'btn ghost'; c.textContent = 'Copiar link';
   c.onclick = async () => { try { await navigator.clipboard.writeText(url); toast('Link copiado.'); } catch { o.querySelector('#ilnk').select(); } };
@@ -1031,8 +1100,10 @@ async function txForm(type, done) {
     const row = { organization_id: S.org.id, created_by: S.user.id, type, amount, occurred_on: fd.get('occurred_on'),
       category_id: fd.get('category_id'), account_id: fd.get('account_id'), payment_method: fd.get('payment_method') || null,
       document: (fd.get('document') || '').trim() || null, description: (fd.get('description') || '').trim() || null, member_id: fd.get('member_id') || null, campaign_id: fd.get('campaign_id') || null };
-    const file = form.elements.attachment?.files?.[0]; if (file) row.attachment_path = await uploadFile(file, 'financeiro');
-    const { error } = await sb.from('finance_transactions').insert(row); if (error) throw error;
+    row.client_ref = form.dataset.cref ||= crypto.randomUUID(); // o mesmo envio repetido não duplica o lançamento
+    const file = form.elements.attachment?.files?.[0]; if (file) row.attachment_path = form.dataset.anx ||= await uploadFile(file, 'financeiro');
+    const { error } = await sb.from('finance_transactions').insert(row);
+    if (error && !(error.code === '23505' && /client_ref/.test(error.message + (error.details || '')))) throw error;
     toast(type === 'entrada' ? 'Entrada lançada.' : 'Saída lançada.'); done();
   } });
 }
@@ -1131,10 +1202,10 @@ function payableForm(type, p, done) {
     if (row.description.length < 2) throw new Error('Informe a descrição.');
     if (!(amount > 0)) throw new Error('Informe um valor maior que zero (ex.: 150,00).');
     if (!row.due_date) throw new Error('Informe o vencimento.');
-    const file = form.elements.attachment?.files?.[0]; if (file) row.attachment_path = await uploadFile(file, 'financeiro');
+    const file = form.elements.attachment?.files?.[0]; if (file) row.attachment_path = form.dataset.anx ||= await uploadFile(file, 'financeiro');
     const r = p ? await sb.from('finance_payables').update(row).eq('id', p.id).eq('status', 'aberto')
-      : await sb.from('finance_payables').insert({ ...row, type, organization_id: S.org.id, created_by: S.user.id });
-    if (r.error) throw r.error; toast(p ? 'Conta atualizada.' : 'Conta cadastrada.'); done();
+      : await sb.from('finance_payables').insert({ ...row, type, organization_id: S.org.id, created_by: S.user.id, client_ref: form.dataset.cref ||= crypto.randomUUID() });
+    if (r.error && !(r.error.code === '23505' && /client_ref/.test(r.error.message + (r.error.details || '')))) throw r.error; toast(p ? 'Conta atualizada.' : 'Conta cadastrada.'); done();
   } });
 }
 
@@ -1397,10 +1468,9 @@ function readFields(fields, fd, form) {
 }
 async function uploadFile(file, folder) {
   if (!file || !file.size) return null;
-  if (file.size > 10 * 1024 * 1024) throw new Error('Arquivo maior que 10 MB.');
-  const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5) || 'bin';
-  const path = `${S.org.id}/${folder}/${crypto.randomUUID()}.${ext}`;
-  const { error } = await sb.storage.from('anexos').upload(path, file, { contentType: file.type || undefined, upsert: false });
+  const sig = await checkUpload(file);
+  const path = `${S.org.id}/${folder}/${crypto.randomUUID()}.${sig.e}`;
+  const { error } = await sb.storage.from('anexos').upload(path, file, { contentType: sig.t, upsert: false, cacheControl: '3600' });
   if (error) throw error;
   return path;
 }
@@ -1756,7 +1826,7 @@ async function pageEventos() {
 function eventShare(e) {
   const url = publicUrl('evento.html?c=' + e.public_code), text = `${e.title} — ${dtBR(e.starts_at)}${e.location ? ` · ${e.location}` : ''}. ${e.registration_open ? 'Inscreva-se' : 'Saiba mais'}: ${url}`;
   const o = modal('Compartilhar evento', `<div class="stack"><p class="muted">${e.registration_open ? 'Quem abrir o link consegue se inscrever, sem precisar de conta.' : 'As inscrições estão fechadas: o link mostra só as informações do evento. Para abrir, edite o evento.'}</p>
-    <input readonly value="${esc(url)}" onclick="this.select()"><div class="row-actions" style="justify-content:flex-start">
+    <input readonly value="${esc(url)}" data-selectall><div class="row-actions" style="justify-content:flex-start">
     <a class="btn wa" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(text)}">Enviar no WhatsApp</a><button type="button" class="btn ghost" data-cp>Copiar link</button><a class="btn ghost" target="_blank" rel="noopener" href="${esc(url)}">Abrir página</a></div></div>`,
   { submitLabel: 'Fechar', onSubmit: async () => {} });
   o.querySelector('[data-cp]').onclick = () => copyText(url, 'Link copiado.');
@@ -2752,6 +2822,55 @@ async function pageAdminIgrejas() {
   $('#q').oninput = draw; $('#fs').onchange = draw; draw();
 }
 
+
+const EVT_LABEL = { login_ok: ['Entrou', 'green'], login_falha: ['Falha no login', 'red'], bloqueio_login: ['Login pausado', 'red'], logout: ['Saiu', ''], logout_todos: ['Saiu de todos os aparelhos', 'amber'],
+  senha_recuperar: ['Pediu nova senha', 'blue'], senha_trocada: ['Trocou a senha', 'blue'], cadastro: ['Novo cadastro', 'blue'], sessao_expirada: ['Sessão encerrada por inatividade', ''] };
+const TAB_LABEL = { organization_members: 'Usuários e perfis', org_invites: 'Convites', subscriptions: 'Assinatura', plans: 'Planos', platform_settings: 'Configuração da plataforma', platform_admins: 'Donos da plataforma', organizations: 'Igreja',
+  finance_transactions: 'Lançamento', finance_payables: 'Conta a pagar/receber', finance_accounts: 'Caixa' };
+const dtHora = d => d ? new Date(d).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
+async function pageAdminSeguranca() {
+  shell('admin-seguranca', `<div class="loading"><div class="spinner"></div></div>`);
+  const { data: d, error } = await sb.rpc('admin_security_overview'); if (error) throw error;
+  const v = d.verificacoes, r = d.resumo_24h;
+  const checks = [
+    [v.tabelas_sem_rls.length === 0, 'Isolamento por igreja (RLS) ligado em todas as tabelas', v.tabelas_sem_rls.length ? 'Sem proteção: ' + v.tabelas_sem_rls.join(', ') : `${v.tabelas} tabelas protegidas`],
+    [v.funcoes_anonimas_inesperadas.length === 0, 'Nenhuma função interna aberta ao público', v.funcoes_anonimas_inesperadas.join(', ') || 'Só as páginas públicas (evento, escala, site da igreja, carteirinha)'],
+    [v.funcoes_sem_search_path === 0, 'Funções do banco protegidas contra desvio de esquema', v.funcoes_sem_search_path ? `${v.funcoes_sem_search_path} função(ões) sem proteção` : 'Todas configuradas'],
+    [v.arquivos_privados && v.arquivos_tipos_limitados, 'Arquivos privados e só fotos e PDF até 10 MB', v.arquivos_privados ? 'Acesso só para usuários da própria igreja' : 'Há pasta pública'],
+    [v.limite_de_requisicoes, 'Limite de tentativas contra robôs e abuso', 'Páginas públicas, convites, login e criação de igrejas'],
+    [v.auditoria_ativa >= 30, 'Histórico de alterações (auditoria)', `${v.auditoria_ativa} tabelas registram quem mudou o quê`],
+    [v.backups.length > 0, 'Cópia de segurança no banco', v.backups.length ? v.backups.map(b => `${b.nome.replace('backup_', '')} (${b.tabelas} tabelas)`).join(' · ') : 'Nenhuma cópia encontrada'],
+  ];
+  const okN = checks.filter(c => c[0]).length;
+  const alerts = [];
+  if (d.falhas_suspeitas.length) alerts.push(['red', `${d.falhas_suspeitas.length} e-mail(s) com várias falhas de login nas últimas 24 horas.`]);
+  if (d.usuarios_incomuns.length) alerts.push(['amber', `${d.usuarios_incomuns.length} conta(s) entraram de 3 ou mais redes diferentes em 24 horas.`]);
+  if (r.limites_atingidos) alerts.push(['amber', `${r.limites_atingidos} vez(es) alguém chegou perto do limite de tentativas.`]);
+  if (r.saidas_todos) alerts.push(['blue', `${r.saidas_todos} usuário(s) usaram "Sair de todos os aparelhos".`]);
+  alerts.push(['blue', 'Confira no painel do Supabase: proteção contra senhas vazadas, tamanho mínimo de senha e limites de login (não dá para ler essas opções daqui).']);
+  const pill = (t, c) => `<span class="pill ${c || ''}">${esc(t)}</span>`;
+  const tbl = (head, rows) => rows.length ? `<div class="table-wrap"><table><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>` : '<p class="muted">Nada registrado.</p>';
+  $('#main').innerHTML = `
+    <div class="banner ${okN === checks.length ? 'info' : 'warn'}" style="margin-bottom:16px"><div><b>${okN === checks.length ? 'Proteções ativas' : 'Atenção: há proteções a revisar'}</b> — ${okN} de ${checks.length} verificações em ordem. Atualizado em ${dtHora(d.gerado_em)}.</div><div class="banner-act"><button class="btn sm ghost" id="sr">Atualizar</button></div></div>
+    <div class="kpis">
+      <div class="kpi"><small>Logins em 24 h</small><strong>${r.logins}</strong><em>Entradas no sistema</em></div>
+      <div class="kpi"><small>Falhas de login</small><strong>${r.falhas_login}</strong><em>${r.bloqueios_login} pausa(s) automática(s)</em></div>
+      <div class="kpi"><small>Mudanças administrativas</small><strong>${r.alteracoes_admin}</strong><em>Usuários, planos e assinaturas</em></div>
+      <div class="kpi"><small>Mudanças no financeiro</small><strong>${r.alteracoes_financeiras}</strong><em>${r.lancamentos} lançamento(s) novo(s)</em></div></div>
+    <div class="grid2">
+      <div class="card"><h3>Situação das proteções</h3><div class="stack" style="margin-top:10px">${checks.map(c => `<div style="display:flex;gap:10px;align-items:flex-start"><span class="pill ${c[0] ? 'green' : 'red'}" style="flex:none">${c[0] ? 'OK' : 'Revisar'}</span><div><b>${esc(c[1])}</b><br><span class="muted small">${esc(c[2])}</span></div></div>`).join('')}</div></div>
+      <div class="card"><h3>Alertas</h3><div class="stack" style="margin-top:10px">${alerts.map(a => `<div class="banner ${a[0] === 'red' ? 'err' : a[0] === 'amber' ? 'warn' : 'info'}" style="margin:0"><div>${esc(a[1])}</div></div>`).join('')}</div></div></div>
+    <div class="card" style="margin-top:14px"><h3>Tentativas de login suspeitas (24 h)</h3>${tbl(['E-mail', 'Falhas', 'Redes', 'Última'], d.falhas_suspeitas.map(x => `<tr><td>${esc(x.email || '—')}</td><td>${x.falhas}</td><td>${x.ips_distintos} · ${esc(x.ip || '')}</td><td class="muted">${dtHora(x.ultima)}</td></tr>`))}</div>
+    <div class="card" style="margin-top:14px"><h3>Atividades incomuns</h3>${tbl(['Conta', 'Redes diferentes', 'Logins'], d.usuarios_incomuns.map(x => `<tr><td>${esc(x.email)}</td><td>${x.ips_distintos}</td><td>${x.logins}</td></tr>`))}</div>
+    <div class="grid2" style="margin-top:14px">
+      <div class="card"><h3>Últimos acessos</h3>${tbl(['Conta', 'Igreja', 'Quando'], d.ultimos_acessos.map(x => `<tr><td>${esc(x.email)}${x.dono ? ' ' + pill('dono', 'blue') : ''}</td><td>${esc(x.igreja || '—')}</td><td class="muted">${dtHora(x.quando)}</td></tr>`))}</div>
+      <div class="card"><h3>Limites de tentativas (24 h)</h3>${tbl(['Regra', 'Maior contagem', 'Origens'], d.limites.map(x => `<tr><td>${esc(x.regra.replace(/_/g, ' '))}</td><td>${x.maior_contagem}</td><td>${x.chaves}</td></tr>`))}</div></div>
+    <div class="card" style="margin-top:14px"><h3>Eventos de autenticação</h3>${tbl(['Quando', 'Evento', 'Conta', 'Igreja', 'Rede'], d.eventos.map(x => { const l = EVT_LABEL[x.evento] || [x.evento, '']; return `<tr><td class="muted">${dtHora(x.quando)}</td><td>${pill(l[0], l[1])}</td><td>${esc(x.email || '—')}</td><td>${esc(x.igreja || '—')}</td><td class="muted">${esc(x.ip || '')}</td></tr>`; }))}</div>
+    <div class="card" style="margin-top:14px"><h3>Alterações administrativas</h3>${tbl(['Quando', 'O quê', 'Igreja', 'Quem', 'Mudança'], d.alteracoes_admin.map(x => `<tr><td class="muted">${dtHora(x.quando)}</td><td>${esc(TAB_LABEL[x.tabela] || x.tabela)} · ${esc({ insert: 'criou', update: 'alterou', delete: 'excluiu' }[x.acao] || x.acao)}</td><td>${esc(x.igreja || '—')}</td><td>${esc(x.quem || 'sistema')}</td><td class="muted small">${esc(Object.entries(x.mudou || {}).map(([k, m]) => `${k}: ${JSON.stringify(m.antes)} → ${JSON.stringify(m.depois)}`).join('; ').slice(0, 160))}</td></tr>`))}</div>
+    <div class="card" style="margin-top:14px"><h3>Operações financeiras alteradas</h3>${tbl(['Quando', 'O quê', 'Igreja', 'Quem', 'Valor', 'Situação'], d.financeiro.map(x => `<tr><td class="muted">${dtHora(x.quando)}</td><td>${esc(TAB_LABEL[x.tabela] || x.tabela)} · ${esc({ update: 'alterou', delete: 'excluiu' }[x.acao] || x.acao)}</td><td>${esc(x.igreja || '—')}</td><td>${esc(x.quem || 'sistema')}</td><td>${x.valor_antes && x.valor_antes !== x.valor_depois ? `${brl(x.valor_antes)} → ${brl(x.valor_depois)}` : x.valor_depois ? brl(x.valor_depois) : '—'}</td><td>${esc(x.situacao || '')}</td></tr>`))}</div>
+    <p class="muted small" style="margin-top:14px">Esta tela não mostra senhas, chaves nem e-mails completos. Os endereços de rede aparecem parcialmente.</p>`;
+  $('#sr').onclick = () => pageAdminSeguranca();
+}
 async function pageAdminFinanceiro() {
   shell('admin-financeiro', `<div class="loading"><div class="spinner"></div></div>`);
   const { data: f, error } = await sb.rpc('admin_financial_overview');
@@ -2889,6 +3008,7 @@ async function render() {
       if (route === 'admin-igrejas') return pageAdminIgrejas();
       if (route === 'admin-planos') return pageAdminPlanos();
       if (route === 'admin-financeiro') return pageAdminFinanceiro();
+      if (route === 'admin-seguranca') return pageAdminSeguranca();
     }
     if (route === 'versoes') return S.isAdmin ? pageVersoes() : go(S.org ? 'painel' : 'criar-igreja');
     if (!S.org) return S.isAdmin && route !== 'criar-igreja' ? go('admin') : pageCriarIgreja();
@@ -2923,6 +3043,8 @@ sb.auth.onAuthStateChange(async (event, session) => {
   if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') { S.session = session; return; }
   const changed = (S.session?.user?.id || null) !== (session?.user?.id || null);
   S.session = session;
+  if (session && event === 'INITIAL_SESSION' && idleExpired()) { secLog('sessao_expirada'); touchActivity(); setTimeout(() => sb.auth.signOut(), 0); return; }
+  if (session) touchActivity();
   if (!booted || changed || event === 'PASSWORD_RECOVERY') {
     booted = true;
     setTimeout(async () => { try { await loadContext(); S.ctxOk = true; } catch (e) { S.ctxOk = false; if (session) return showFail(e); } if (!session) { S.org = null; S.isAdmin = false; } render(); }, 0);

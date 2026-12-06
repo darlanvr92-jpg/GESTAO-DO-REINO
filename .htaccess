@@ -1,5 +1,6 @@
 # Gestão do Reino — configuração para hospedagem Apache/LiteSpeed (Hostinger)
 Options -Indexes
+ServerSignature Off
 DirectoryIndex index.html
 ErrorDocument 404 /404.html
 
@@ -14,6 +15,9 @@ ErrorDocument 404 /404.html
   RewriteRule ^ https://%1%{REQUEST_URI} [L,R=301]
   # Bloqueia arquivos ocultos (.git, .env etc.), exceto .well-known
   RewriteRule "(^|/)\.(?!well-known/)" - [F,L]
+  # Bloqueia pastas e arquivos internos que nunca devem ser servidos
+  RewriteRule "^(tools|backup|backups|node_modules|supabase)(/|$)" - [F,L]
+  RewriteRule "\.(env|ini|log|sql|sqlite|db|bak|old|orig|swp|py|sh|md|json|lock|yml|yaml|toml|pem|key|crt|p12|zip|tar|gz)$" - [F,L,NC]
 </IfModule>
 
 <IfModule mod_mime.c>
@@ -51,5 +55,11 @@ ErrorDocument 404 /404.html
   Header always set Referrer-Policy "strict-origin-when-cross-origin"
   Header always set X-Frame-Options "SAMEORIGIN"
   Header always set Permissions-Policy "camera=(self), geolocation=(self), microphone=()"
+  # Complementa a política de conteúdo de cada página: ninguém incorpora o sistema em outro site
+  Header always set Content-Security-Policy "frame-ancestors 'self'; object-src 'none'; base-uri 'self'"
+  Header always set Cross-Origin-Opener-Policy "same-origin-allow-popups"
+  Header always set X-Permitted-Cross-Domain-Policies "none"
+  Header unset X-Powered-By
+  Header always unset X-Powered-By
   Header always set Strict-Transport-Security "max-age=31536000" env=HTTPS
 </IfModule>

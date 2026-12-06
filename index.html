@@ -2,6 +2,7 @@
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://challenges.cloudflare.com https://connect.facebook.net 'sha256-nnDDeixbfVAY8+KDIHOyfwQMh+mDbZSNYgsaktrnbrs='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://ifttmkpmwcjsyoxofmry.supabase.co https://*.tile.openstreetmap.org https://www.facebook.com; connect-src 'self' https://ifttmkpmwcjsyoxofmry.supabase.co wss://ifttmkpmwcjsyoxofmry.supabase.co https://nominatim.openstreetmap.org https://cdn.jsdelivr.net https://challenges.cloudflare.com https://www.facebook.com https://connect.facebook.net; frame-src https://challenges.cloudflare.com; worker-src 'self' blob:; manifest-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Gestão do Reino — Sistema de gestão para igrejas</title>
 <meta name="description" content="Gestão do Reino: membros, células, finanças, eventos, escalas e comunicação da sua igreja em um só lugar. Teste grátis por 14 dias.">
@@ -298,7 +299,7 @@
       <a href="app.html#entrar" class="login">Entrar</a>
       <button class="btn btn-ghost hide-sm" data-install style="padding:.6rem 1rem">Baixar app</button>
       <a href="#teste" class="btn btn-gold">Teste grátis</a>
-      <button class="menu-btn" aria-label="Abrir menu" onclick="document.getElementById('menu').classList.toggle('open')">
+      <button class="menu-btn" id="menuBtn" aria-label="Abrir menu">
         <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
       </button>
     </div>
@@ -687,7 +688,7 @@
   <p>Usamos cookies essenciais para o site funcionar e, se você permitir, para medir nossos anúncios. Saiba mais na <a href="privacidade.html" style="text-decoration:underline">Política de Privacidade</a> (LGPD).</p>
   <div class="acts"><button class="btn btn-gold" data-ck="all">Aceitar todos</button><button class="btn btn-outline" data-ck="essential">Só os essenciais</button></div>
 </div>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.0"></script>
 <script>
   /* ===== CONFIGURAÇÃO ===== */
   var SUPABASE_URL = 'https://ifttmkpmwcjsyoxofmry.supabase.co';
@@ -758,8 +759,11 @@
   document.querySelectorAll('#menu a').forEach(function(a){
     a.addEventListener('click', function(){ document.getElementById('menu').classList.remove('open'); });
   });
+  document.getElementById('menuBtn').addEventListener('click', function(){ document.getElementById('menu').classList.toggle('open');
+  });
 
   var msg = document.getElementById('msg');
+  function esc(v){ return String(v == null ? '' : v).replace(/[&<>"']/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function show(text, kind){ msg.className = 'msg' + (kind ? ' ' + kind : ''); msg.innerHTML = text; msg.style.display = 'block'; }
 
   var sb = (window.supabase && window.supabase.createClient)
@@ -805,7 +809,7 @@
       if (!s) return;
       try {
         if (await criarIgreja(s.user)) { location.hash = 'teste'; sucesso(); }
-      } catch (e) { location.hash = 'teste'; show(traduz(e), 'err'); }
+      } catch (e) { location.hash = 'teste'; show(esc(traduz(e)), 'err'); }
     });
   }
 
@@ -842,19 +846,17 @@
       });
       if (r.error) throw r.error;
       // E-mail já cadastrado: o Supabase devolve um usuário sem identidades
-      if (r.data.user && r.data.user.identities && r.data.user.identities.length === 0) {
-        throw new Error('already registered');
-      }
+      // Não revelamos se o e-mail já tem conta: a mensagem é a mesma nos dois casos
       if (r.data.session) {           // confirmação de e-mail desligada
         await criarIgreja(r.data.user);
         sucesso();
       } else {                        // confirmação de e-mail ligada
-        show('Quase lá! Enviamos um link para <b>' + f.elements.email.value.trim() +
-             '</b>. Abra o e-mail e clique no link para ativar a conta; a igreja é criada em seguida. Confira também o spam.', 'info');
+        show('Quase lá! Se este e-mail ainda não tiver conta, enviamos um link para <b>' + esc(f.elements.email.value.trim()) +
+             '</b>. Abra o e-mail e clique no link para ativar a conta; a igreja é criada em seguida. Confira também o spam. Se você já tem conta, <a href="app.html#entrar">entre aqui</a>.', 'info');
       }
       f.reset();
     } catch (err) {
-      show(traduz(err), 'err');
+      show(esc(traduz(err)), 'err');
     } finally {
       btn.disabled = false;
     }
